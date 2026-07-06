@@ -1,0 +1,322 @@
+import streamlit as st
+import pandas as pd
+import numpy as np
+import plotly.graph_objects as go
+
+# ══════════════════════════════════════
+# 데이터 로드 및 정제
+# ══════════════════════════════════════
+@st.cache_data
+def load_data():
+    df = pd.read_csv('data_center_hybrid.csv')
+    df = df.dropna(subset=['Estimated_Capacity_MW', 'PUE', 'WUE_L_per_kWh',
+                            'Daily_Electricity_Usage_MWh', 'Daily_Water_Usage_Gallons'])
+    df['Daily_Water_Usage_L'] = df['Daily_Water_Usage_Gallons'] * 3.78541
+    kr = df[df['Country'].str.contains('Korea', case=False, na=False)].copy()
+    return df, kr
+
+df, kr = load_data()
+kr_2025 = kr[kr['Year'] == 2025]
+g25 = df[df['Year'] == 2025]
+
+yearly = kr.groupby('Year').agg(
+    총전력_MWh=('Daily_Electricity_Usage_MWh', 'sum'),
+    총용수_L=('Daily_Water_Usage_L', 'sum'),
+    PUE_중앙값=('PUE', 'median'),
+    WUE_중앙값=('WUE_L_per_kWh', 'median')
+).round(2)
+yearly['총용수_톤'] = (yearly['총용수_L'] / 1000).round(0)
+
+cagr_elec = (yearly['총전력_MWh'].iloc[-1] / yearly['총전력_MWh'].iloc[0]) ** (1/6) - 1
+cagr_water = (yearly['총용수_톤'].iloc[-1] / yearly['총용수_톤'].iloc[0]) ** (1/6) - 1
+
+policy = {2026: 0.8, 2027: 2.4, 2028: 5.0, 2029: 8.4,
+          2030: 10.1, 2031: 11.7, 2032: 13.4, 2033: 15.1, 2034: 16.7, 2035: 18.4}
+
+hs = df[(df['Year'] == 2025) & (df['Facility_Type'] == 'Hyperscale/AI')]
+hs_pue, hs_wue = hs['PUE'].median(), hs['WUE_L_per_kWh'].median()
+util = 0.77
+
+base_elec, base_water = yearly['총전력_MWh'].iloc[-1], yearly['총용수_톤'].iloc[-1]
+proj_years, proj_elec, proj_water = [], [], []
+for i, (year, gw) in enumerate(policy.items(), start=1):
+    be = base_elec * (1 + cagr_elec) ** i
+    bw = base_water * (1 + cagr_water) ** i
+    it_kwh = gw * 1000 * 1000 * 24 * util
+    proj_years.append(year)
+    proj_elec.append(be + it_kwh * hs_pue / 1000)
+    proj_water.append(bw + it_kwh * hs_wue / 1000)
+
+# ══════════════════════════════════════
+# ① 처음 웹페이지 설명
+# ══════════════════════════════════════
+st.set_page_config(page_title="AI 데이터센터 임팩트 리포트", layout="wide")
+st.title("🏢 18.4GW — AI 데이터센터 전력·용수 임팩트 리포트")
+st.markdown(
+    "550조 원이 만들 대한민국 AI 데이터센터. 그만큼의 전기와 물은, 데이터로 계산했습니다.\n\n"
+    "글로벌 데이터센터 126,770개 관측치 · 2019–2025 패널 데이터 분석 기반"
+)
+st.divider()
+
+# ══════════════════════════════════════
+# ② 두 단계로 짓는 18.4GW (정책 로드맵)
+# ══════════════════════════════════════
+st.header("🎯 두 단계로 짓는 18.4GW")
+st.write("정부는 수도권 집중에서 벗어나 전국에 분산 건설하는 방식으로, 2단계에 걸쳐 AI 데이터센터를 조성할 계획입니다.")
+
+c1, c2, c3 = st.columns(3)
+with c1:
+    st.info("**1단계 · ~2029년**\n\n### 8.4 GW\n550조 원 규모 투자 (SK·GS·네이버)")
+with c2:
+    st.info("**2단계 · ~2035년**\n\n### +10 GW\n6년간 추가 구축")
+with c3:
+    st.success("**최종 목표 · 2035년**\n\n### 18.4 GW\n현재 국내 총량(약 1.6GW)의 약 11배")
+st.divider()
+
+# ══════════════════════════════════════
+# ③ 국내 데이터센터 일일 전력 사용량
+# ══════════════════════════════════════
+st.header("📈 국내 데이터센터 일일 전력 사용량")
+st.caption("파란 실선 = 실측(2019–2025) · 주황 점선 = 로드맵 기반 전망(2026–2035)")
+
+fig_elec = go.Figure()
+fig_elec.add_trace(go.Scatter(x=yearly.index, y=yearly['총전력_MWh'],
+    mode='lines+markers', name='실측', line=dict(color='#0071e3', width=3)))
+fig_elec.add_trace(go.Scatter(x=[2025] + proj_years, y=[base_elec] + proj_elec,
+    mode='lines+markers', name='전망', line=dict(color='#ff9500', width=3, dash='dash')))
+fig_elec.update_layout(xaxis_title="연도", yaxis_title="MWh/일", height=420)
+st.plotly_chart(fig_elec, use_container_width=True)
+
+elec_2035_twh = proj_elec[-1] * 365 / 1_000_000
+st.info(f"📈 2035년 일일 전력 사용량은 약 **{proj_elec[-1]:,.0f} MWh** — "
+        f"2025년({base_elec:,.0f} MWh)의 **{proj_elec[-1]/base_elec:.1f}배**. "
+        f"연간으로 환산하면 약 **{elec_2035_twh:.0f}TWh**로, "
+        f"국내 연간 전력소비량(약 570TWh)의 **{elec_2035_twh/570*100:.0f}%** 수준에 이릅니다.")
+st.divider()
+
+# ══════════════════════════════════════
+# ④ 국내 데이터센터 일일 용수 사용량
+# ══════════════════════════════════════
+st.header("💧 국내 데이터센터 일일 용수 사용량")
+st.caption("청록 실선 = 실측(2019–2025) · 주황 점선 = 로드맵 기반 전망(2026–2035)")
+
+fig_water = go.Figure()
+fig_water.add_trace(go.Scatter(x=yearly.index, y=yearly['총용수_톤'],
+    mode='lines+markers', name='실측', line=dict(color='#30b0c7', width=3)))
+fig_water.add_trace(go.Scatter(x=[2025] + proj_years, y=[base_water] + proj_water,
+    mode='lines+markers', name='전망', line=dict(color='#ff9500', width=3, dash='dash')))
+fig_water.update_layout(xaxis_title="연도", yaxis_title="톤/일", height=420)
+st.plotly_chart(fig_water, use_container_width=True)
+
+st.info(f"💧 2035년 일일 용수 수요는 약 **{proj_water[-1]:,.0f}톤** — "
+        f"2025년({base_water:,.0f}톤)의 **{proj_water[-1]/base_water:.0f}배**. "
+        f"전력(약 {proj_elec[-1]/base_elec:.0f}배)보다 용수가 더 가파른 이유는, "
+        f"AI 하이퍼스케일 시설의 WUE({hs_wue:.2f} L/kWh)가 "
+        f"기존 국내 시설 중앙값({yearly['WUE_중앙값'].iloc[-1]:.2f})의 "
+        f"**{hs_wue/yearly['WUE_중앙값'].iloc[-1]:.1f}배**이기 때문입니다.")
+st.divider()
+
+# ══════════════════════════════════════
+# ⑤ 전력 효율(PUE) 개선 추세 — 한국 vs 글로벌
+# ══════════════════════════════════════
+st.header("⚡ 전력 효율(PUE) 개선 추세 — 한국 vs 글로벌")
+st.caption("PUE가 1에 가까울수록 IT 장비 외 손실이 적다는 의미 · 연도별 중앙값")
+
+global_yearly_pue = df.groupby('Year')['PUE'].median()
+fig_pue = go.Figure()
+fig_pue.add_trace(go.Scatter(x=yearly.index, y=yearly['PUE_중앙값'],
+    mode='lines+markers', name='한국', line=dict(color='#0071e3', width=3)))
+fig_pue.add_trace(go.Scatter(x=global_yearly_pue.index, y=global_yearly_pue.values,
+    mode='lines+markers', name='글로벌', line=dict(color='#a1a1a6', width=2, dash='dot')))
+fig_pue.update_layout(xaxis_title="연도", yaxis_title="PUE (중앙값)", height=420)
+st.plotly_chart(fig_pue, use_container_width=True)
+
+gap = yearly['PUE_중앙값'].iloc[-1] - global_yearly_pue.iloc[-1]
+st.info(f"⚡ 한국의 PUE 중앙값은 {yearly['PUE_중앙값'].iloc[0]:.2f} → {yearly['PUE_중앙값'].iloc[-1]:.2f}로 "
+        f"꾸준히 개선됐지만, 글로벌 중앙값보다 **약 {gap:.2f}p 높게(비효율)** 유지되고 있습니다.")
+st.divider()
+
+# ══════════════════════════════════════
+# ⑥ 설비용량 → 전력 사용량 회귀분석
+# ══════════════════════════════════════
+st.header("📐 설비용량 → 전력 사용량 회귀분석")
+st.caption("2025년 글로벌 시설, 로그-로그 스케일")
+
+x = np.log10(g25['Estimated_Capacity_MW'])
+y = np.log10(g25['Daily_Electricity_Usage_MWh'])
+slope, intercept = np.polyfit(x, y, 1)
+r2 = np.corrcoef(x, y)[0, 1] ** 2
+
+fig_scatter = go.Figure()
+fig_scatter.add_trace(go.Scatter(x=g25['Estimated_Capacity_MW'], y=g25['Daily_Electricity_Usage_MWh'],
+    mode='markers', name='글로벌', marker=dict(color='#a1a1a6', size=5, opacity=0.4)))
+fig_scatter.add_trace(go.Scatter(x=kr_2025['Estimated_Capacity_MW'], y=kr_2025['Daily_Electricity_Usage_MWh'],
+    mode='markers', name='한국', marker=dict(color='#0071e3', size=8)))
+fig_scatter.update_layout(xaxis_type="log", yaxis_type="log",
+    xaxis_title="설비용량 (MW, 로그)", yaxis_title="일일 전력 (MWh, 로그)", height=460)
+st.plotly_chart(fig_scatter, use_container_width=True)
+
+st.info(f"📐 회귀식: log(전력) = {slope:.3f} × log(용량) + {intercept:.3f}  |  **R² = {r2:.2f}**\n\n"
+        f"설비용량 하나만으로 일일 전력 사용량 분산의 **{r2*100:.0f}%가 설명**됩니다. "
+        f"기울기 {slope:.3f}(<1)는 규모가 커질수록 MW당 전력이 소폭 절감되는 **규모의 효율**을 시사합니다.")
+st.divider()
+
+# ══════════════════════════════════════
+# ⑦ 냉각 방식별 물 사용 효율(WUE)
+# ══════════════════════════════════════
+st.header("🚰 냉각 방식별 물 사용 효율(WUE)")
+st.caption("2025년 글로벌 중앙값 · L/kWh(IT) · 낮을수록 물을 적게 사용")
+
+cooling = g25.groupby('Cooling_System_Type').agg(WUE=('WUE_L_per_kWh', 'median')).round(3)
+fig_cool = go.Figure(go.Bar(x=cooling.index, y=cooling['WUE'],
+    marker_color=['#34c759', '#0071e3', '#ff9500']))
+fig_cool.update_layout(yaxis_title="WUE (L/kWh)", height=380)
+st.plotly_chart(fig_cool, use_container_width=True)
+
+if 'Evaporative' in cooling.index and 'Air Cooled' in cooling.index:
+    evap = cooling.loc['Evaporative', 'WUE']
+    air = cooling.loc['Air Cooled', 'WUE']
+    st.info(f"🚰 증발식 냉각({evap:.2f} L/kWh)은 공랭식({air:.2f})의 **약 {evap/air:.0f}배** 물을 씁니다. "
+            f"같은 GW라도 **냉각 방식 선택에 따라 용수 수요가 크게 갈립니다** — 아래 시뮬레이터에서 확인해 보세요.")
+st.divider()
+
+# ══════════════════════════════════════
+# ⑧ 전력·용수 수요 시뮬레이터 (냉각 방식, 전력 효율별)
+# ══════════════════════════════════════
+st.header("🎛️ 전력·용수 수요 시뮬레이터")
+st.caption("기준: IT 부하율 77% · 전력 = IT부하 × PUE · 용수 = IT부하 × WUE")
+
+sc1, sc2, sc3 = st.columns([2, 1, 1])
+with sc1:
+    gw_input = st.slider("신규 AI 데이터센터 설비용량 (GW)", 0.5, 18.4, 8.4, 0.1)
+    st.caption("현재 국내 총량 1.6 · 2029 목표 8.4 · 2035 목표 18.4")
+with sc2:
+    cool_choice = st.selectbox("냉각 방식 (WUE)",
+        ["AI 하이퍼스케일 평균 (1.56)", "공랭식 (0.16)", "액침·수랭 (0.10)", "증발식 (1.88)"])
+with sc3:
+    pue_choice = st.selectbox("전력 효율 (PUE)",
+        ["AI 최적화 (1.17)", "글로벌 평균 (1.59)", "국내 평균 (1.64)"])
+
+wue_map = {"AI 하이퍼스케일 평균 (1.56)": 1.557, "공랭식 (0.16)": 0.158,
+           "액침·수랭 (0.10)": 0.096, "증발식 (1.88)": 1.878}
+pue_map = {"AI 최적화 (1.17)": 1.172, "글로벌 평균 (1.59)": 1.589, "국내 평균 (1.64)": 1.636}
+
+sel_wue = wue_map[cool_choice]
+sel_pue = pue_map[pue_choice]
+
+it_kwh_sim = gw_input * 1e6 * 24 * util
+elec_gwh = it_kwh_sim * sel_pue / 1e6
+elec_twh_yr = elec_gwh * 365 / 1000
+water_ton = it_kwh_sim * sel_wue / 1000
+water_min = it_kwh_sim * 0.096 / 1000
+homes = elec_gwh * 1e6 / 11.5
+ppl = water_ton * 1000 / 300
+delta = water_ton - water_min
+
+o1, o2, o3, o4 = st.columns(4)
+with o1:
+    st.metric("일일 전력 사용량", f"{elec_gwh:,.1f} GWh")
+    st.caption(f"연간 {elec_twh_yr:.1f} TWh · 국내 소비량의 {elec_twh_yr/570*100:.1f}%")
+with o2:
+    st.metric("일일 용수 사용량", f"{water_ton:,.0f} 톤")
+    st.caption(f"국민 약 {ppl/10000:.0f}만 명의 하루치 물 사용량")
+with o3:
+    st.metric("가구 전력 환산", f"{homes:,.0f} 가구")
+    st.caption("4인 가구 하루 사용량(약 11.5kWh) 기준")
+with o4:
+    st.metric("냉각 선택의 대가", f"+{delta:,.0f} 톤/일")
+    st.caption("액침·수랭(0.10) 대비 추가 용수량")
+st.divider()
+
+# ══════════════════════════════════════
+# ⑨ 데이터가 말하는 세 가지 (결론) — 선택→절감 프레임
+# ══════════════════════════════════════
+st.header("🔎 데이터가 말하는 세 가지 — 선택이 만드는 차이")
+st.caption("18.4GW 완공 시점(2035년) 기준, 설계 선택에 따른 전력·용수 수요 차이를 계산했습니다.")
+
+full_gw = 18.4
+it_kwh_full = full_gw * 1e6 * 24 * util  # 18.4GW 완공 시 일일 IT 부하 (kWh)
+
+# ── 시나리오 3개 정의 ──────────────────────
+liquid_wue, evap_wue = 0.096, cooling.loc['Evaporative','WUE'] if 'Evaporative' in cooling.index else 1.878
+hs_pue_val = hs_pue
+domestic_pue_val = yearly['PUE_중앙값'].iloc[-1]
+
+scenarios = {
+    "비효율 설계\n(국내평균 PUE + 증발식)": {"pue": domestic_pue_val, "wue": evap_wue},
+    "현재 계획 기준\n(AI 최적 PUE + AI냉각)": {"pue": hs_pue_val, "wue": 1.557},
+    "최적 설계\n(AI 최적 PUE + 액침수랭)": {"pue": hs_pue_val, "wue": liquid_wue},
+}
+
+results = {}
+for name, s in scenarios.items():
+    elec_gwh_day = it_kwh_full * s["pue"] / 1e6
+    water_ton_day = it_kwh_full * s["wue"] / 1000
+    results[name] = {"elec": elec_gwh_day, "water": water_ton_day}
+
+worst = results["비효율 설계\n(국내평균 PUE + 증발식)"]
+plan = results["현재 계획 기준\n(AI 최적 PUE + AI냉각)"]
+best = results["최적 설계\n(AI 최적 PUE + 액침수랭)"]
+
+elec_saving_pct = (worst["elec"] - best["elec"]) / worst["elec"] * 100
+water_saving_pct = (worst["water"] - best["water"]) / worst["water"] * 100
+elec_saving_twh_yr = (worst["elec"] - best["elec"]) * 365 / 1000
+water_saving_ton_yr = (worst["water"] - best["water"]) * 365
+
+# ── 비교 막대그래프 ──────────────────────
+fig_compare = go.Figure()
+fig_compare.add_trace(go.Bar(
+    name='일일 전력 (GWh)',
+    x=list(results.keys()), y=[r["elec"] for r in results.values()],
+    marker_color='#0071e3', text=[f'{r["elec"]:,.0f}' for r in results.values()],
+    textposition='outside'
+))
+fig_compare.update_layout(
+    title="설계 선택에 따른 18.4GW 일일 전력 수요 비교",
+    yaxis_title="GWh/일", height=380
+)
+st.plotly_chart(fig_compare, use_container_width=True)
+
+fig_compare_w = go.Figure()
+fig_compare_w.add_trace(go.Bar(
+    name='일일 용수 (톤)',
+    x=list(results.keys()), y=[r["water"] for r in results.values()],
+    marker_color='#30b0c7', text=[f'{r["water"]:,.0f}' for r in results.values()],
+    textposition='outside'
+))
+fig_compare_w.update_layout(
+    title="설계 선택에 따른 18.4GW 일일 용수 수요 비교",
+    yaxis_title="톤/일", height=380
+)
+st.plotly_chart(fig_compare_w, use_container_width=True)
+
+st.divider()
+
+# ── 결론 3카드 (선택 → 절감량 구조) ──────────────────
+r1, r2c, r3 = st.columns(3)
+
+with r1:
+    st.markdown(f"### 01. PUE 선택 하나로 전력 **{(worst['elec']-plan['elec'])/worst['elec']*100:.0f}%** 절감")
+    st.write(
+        f"18.4GW를 국내 평균 효율(PUE {domestic_pue_val:.2f})로 지으면 일일 **{worst['elec']:,.0f}GWh**, "
+        f"AI 하이퍼스케일 수준(PUE {hs_pue_val:.2f})으로 지으면 일일 **{plan['elec']:,.0f}GWh**가 필요합니다.\n\n"
+        f"→ **설계 기준 하나만 바꿔도** 일일 {worst['elec']-plan['elec']:,.0f}GWh, "
+        f"연간 **{(worst['elec']-plan['elec'])*365/1000:,.0f}TWh**가 절약됩니다."
+    )
+
+with r2c:
+    st.markdown(f"### 02. 냉각 방식 선택으로 용수 **{water_saving_pct:.0f}%** 절감")
+    st.write(
+        f"같은 PUE(하이퍼스케일 기준)라도, 증발식 대신 액침·수랭식을 채택하면 "
+        f"일일 용수가 **{plan['water']:,.0f}톤 → {best['water']:,.0f}톤**으로 줄어듭니다.\n\n"
+        f"→ 냉각 방식 결정 하나로 연간 **{(plan['water']-best['water'])*365:,.0f}톤**의 물을 절약할 수 있습니다."
+    )
+
+with r3:
+    st.markdown(f"### 03. 최적 설계 조합 시 전력 {elec_saving_pct:.0f}% · 용수 {water_saving_pct:.0f}% 동시 절감")
+    st.write(
+        f"'비효율 설계'와 '최적 설계'를 정면 비교하면, "
+        f"전력은 **{elec_saving_twh_yr:,.0f}TWh/년**, 용수는 **{water_saving_ton_yr:,.0f}톤/년** 차이가 납니다.\n\n"
+        f"→ 이는 국내 연간 전력소비량의 **{elec_saving_twh_yr/570*100:.1f}%**에 해당하는 규모로, "
+        f"**설계 단계 의사결정만으로 확보 가능한** 자원입니다."
+    )
